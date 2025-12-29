@@ -26,40 +26,18 @@ void main() {
 
 enum NodeState { idle, active, fail }
 
-class DirectionArrow {
-  static const double arrowSize = 12.0;
-  Vector2? _direction;
-  
-  void updateDirection(Vector2? direction) {
-    _direction = direction;
-  }
-}
-
 class SecurityNode extends CircleComponent
     with HasGameReference<FingerLockGame>, TapCallbacks, DragCallbacks {
   static const double nodeRadius = 60.0;
-  static const double moveSpeed = 50.0; // píxeles por segundo
   static const double toleranceRadius = 2.0; // Pequeño margen para compensar errores de precisión en cálculos
 
   NodeState _state = NodeState.idle;
-  Vector2? _targetPosition;
-  Vector2? _nextTargetPosition; // Siguiente objetivo (para mostrar flecha roja)
   bool _isTouching = false;
-  final Random _random = Random();
-  DirectionArrow? _directionArrow;
-  DirectionArrow? _nextDirectionArrow; // Flecha roja para la siguiente dirección
   
   // Guardar la posición global del toque (en el espacio del juego)
-  // Esto permite calcular la posición local correctamente aunque el círculo se mueva
   Vector2? _globalTouchPosition;
   // Guardar el offset inicial del toque relativo al centro del círculo
-  // Esto nos permite calcular la posición del toque en cada frame
   Vector2? _touchOffsetFromCenter;
-  // Flag para saber si el círculo ya comenzó a moverse
-  bool _hasStartedMoving = false;
-  // Guardar la posición inicial cuando se activa
-  Vector2? _initialPosition;
-  
 
   final Color _nodeColor;
   
@@ -77,9 +55,6 @@ class SecurityNode extends CircleComponent
   @override
   Future<void> onLoad() async {
     super.onLoad();
-    // Crear las flechas de dirección (solo almacenan la dirección, no son componentes)
-    _directionArrow = DirectionArrow();
-    _nextDirectionArrow = DirectionArrow();
   }
 
   NodeState get state => _state;
@@ -89,287 +64,24 @@ class SecurityNode extends CircleComponent
     super.update(dt);
 
     if (_state == NodeState.active) {
-      // Solo mover si el juego permite el movimiento (todos los nodos están presionados)
-      if (!game.canNodesMove()) {
-        // Si no todos están presionados, no generar objetivos ni moverse
-        _targetPosition = null;
-        _nextTargetPosition = null;
-        _directionArrow?.updateDirection(null);
-        _nextDirectionArrow?.updateDirection(null);
-        return;
-      }
-      
-      // Mover hacia el objetivo si existe
-      if (_targetPosition != null) {
-        final direction = _targetPosition! - position;
-        final distance = direction.length;
-
-        // Actualizar la dirección de la flecha blanca (dirección actual)
-        if (_directionArrow != null && distance > 0.1) {
-          _directionArrow!.updateDirection(direction);
-        }
-
-        // Calcular tiempo restante para llegar al objetivo
-        final timeRemaining = distance / moveSpeed;
-        
-        // Si faltan 2 segundos o menos, generar y mostrar el siguiente objetivo
-        if (timeRemaining <= 2.0 && _nextTargetPosition == null) {
-          _generateNextTarget();
-        }
-        
-        // Actualizar la dirección de la flecha roja (siguiente dirección)
-        if (_nextTargetPosition != null && _nextDirectionArrow != null) {
-          final nextDirection = _nextTargetPosition! - position;
-          if (nextDirection.length > 0.1) {
-            _nextDirectionArrow!.updateDirection(nextDirection);
-          }
-        }
-
-        if (distance > 5.0) {
-          // Mover suavemente hacia el objetivo
-          final moveDistance = moveSpeed * dt;
-          if (distance <= moveDistance) {
-            // Verificar colisión antes de llegar al objetivo
-            if (!_wouldCollideWithOtherNodes(_targetPosition!)) {
-              position.setFrom(_targetPosition!);
-              
-              // Verificar si hay colisión actual después de moverse
-              final collidingNode = _getCollidingNode();
-              if (collidingNode != null) {
-                // Si hay colisión, cambiar dirección de ambos círculos
-                _handleCollision(collidingNode);
-              }
-            } else {
-              // Si hay colisión inminente, cambiar dirección inmediatamente
-              final collidingNode = _getCollidingNode();
-              if (collidingNode != null) {
-                _handleCollision(collidingNode);
-              } else {
-                // Si no hay colisión actual pero el objetivo causaría colisión,
-                // generar un nuevo objetivo
-                _generateRandomTarget();
-              }
-            }
-            // Cambiar al siguiente objetivo y limpiar
-            _targetPosition = _nextTargetPosition;
-            _nextTargetPosition = null;
-            _nextDirectionArrow?.updateDirection(null);
-            
-            // Si no hay siguiente objetivo, generar uno nuevo
-            if (_targetPosition == null) {
-              _generateRandomTarget();
-            }
-          } else {
-            // Calcular la nueva posición
-            final newPosition = position + direction.normalized() * moveDistance;
-            // Verificar colisión antes de moverse
-            if (!_wouldCollideWithOtherNodes(newPosition)) {
-              position.setFrom(newPosition);
-              
-              // Verificar si hay colisión actual después de moverse
-              final collidingNode = _getCollidingNode();
-              if (collidingNode != null) {
-                // Si hay colisión, cambiar dirección de ambos círculos
-                _handleCollision(collidingNode);
-              }
-            } else {
-              // Si hay colisión inminente, cambiar dirección inmediatamente
-              final collidingNode = _getCollidingNode();
-              if (collidingNode != null) {
-                _handleCollision(collidingNode);
-              } else {
-                // Si no hay colisión actual pero la nueva posición causaría colisión,
-                // intentar evitar moviéndose en otra dirección
-                _tryAvoidCollision(newPosition, dt);
-              }
-            }
-          }
-        } else {
-          // Llegamos al objetivo, cambiar al siguiente
-          _targetPosition = _nextTargetPosition;
-          _nextTargetPosition = null;
-          _nextDirectionArrow?.updateDirection(null);
-          
-          // Si no hay siguiente objetivo, generar uno nuevo
-          if (_targetPosition == null) {
-            _generateRandomTarget();
-          }
-        }
-      } else {
-        // Generar primer objetivo
-        _generateRandomTarget();
-      }
-      
-      // Si no hay dirección válida, ocultar la flecha
-      if (_targetPosition == null && _directionArrow != null) {
-        _directionArrow!.updateDirection(null);
-      }
-
-      // NO actualizar _globalTouchPosition aquí basándonos en el offset
-      // Solo debe actualizarse cuando realmente obtenemos la posición del toque en los eventos
-      // El offset solo se usa como referencia, no para calcular la posición en cada frame
-      
-      // Marcar que el círculo comenzó a moverse si se ha desplazado desde su posición inicial
-      // Esperamos a que se mueva al menos 30 píxeles desde donde estaba cuando se activó
-      if (_initialPosition != null) {
-        final distanceFromStart = (position - _initialPosition!).length;
-        if (distanceFromStart > 30.0) {
-          _hasStartedMoving = true;
-        }
-      }
-      
       // Verificar continuamente si el dedo sigue dentro del círculo
-      // Solo verificamos si el círculo ya comenzó a moverse
-      // Usamos _globalTouchPosition que solo se actualiza cuando este círculo específico recibe eventos
-      if (_isTouching && _globalTouchPosition != null && _hasStartedMoving) {
+      if (_isTouching && _globalTouchPosition != null) {
         // Con anchor: Anchor.center, position ya es el centro del círculo
         // Calcular la distancia desde el centro del círculo al toque
         final distanceToTouch = (_globalTouchPosition! - position).length;
         // Usar radio con tolerancia para dar más margen de error
         final effectiveRadius = nodeRadius + toleranceRadius;
         
-        // Debug: agregar punto a la línea de debug
-        game.addTouchDebugPoint(_globalTouchPosition!);
-        
-        // Debug: también dibujar el círculo de detección
-        // position ya es el centro porque anchor es Anchor.center
-        game.addDebugCircle(position, effectiveRadius);
-        
-        // Debug: imprimir información
-        if (distanceToTouch > effectiveRadius * 0.9) {
-          print('DEBUG: Distancia: $distanceToTouch, Radio efectivo: $effectiveRadius, Diferencia: ${distanceToTouch - effectiveRadius}');
-        }
-        
         // Verificar si el dedo está dentro del círculo
         if (distanceToTouch > effectiveRadius) {
           // El dedo salió del círculo - GAME OVER
-          print('DEBUG: GAME OVER - Distancia: $distanceToTouch, Radio: $effectiveRadius');
           _setState(NodeState.fail, triggerGameOver: true);
           _isTouching = false;
           _globalTouchPosition = null;
           _touchOffsetFromCenter = null;
-          _hasStartedMoving = false;
-          _initialPosition = null;
         }
       }
     }
-  }
-
-  // Verificar si una posición causaría colisión con otros nodos
-  bool _wouldCollideWithOtherNodes(Vector2 testPosition) {
-    final otherNodes = game.getAllSecurityNodes();
-    for (final otherNode in otherNodes) {
-      // No verificar colisión consigo mismo
-      if (otherNode == this) continue;
-      
-      // Calcular distancia entre centros
-      final distance = (testPosition - otherNode.position).length;
-      // Si la distancia es menor que la suma de los radios, hay colisión
-      // Como nodeRadius es estático, todos los nodos tienen el mismo radio
-      final minDistance = nodeRadius * 2;
-      if (distance < minDistance) {
-        return true;
-      }
-    }
-    return false;
-  }
-  
-  // Detectar colisión actual con otros nodos y devolver el nodo con el que colisiona
-  SecurityNode? _getCollidingNode() {
-    final otherNodes = game.getAllSecurityNodes();
-    for (final otherNode in otherNodes) {
-      // No verificar colisión consigo mismo
-      if (otherNode == this) continue;
-      
-      // Calcular distancia entre centros actuales
-      final distance = (position - otherNode.position).length;
-      // Si la distancia es menor que la suma de los radios, hay colisión
-      final minDistance = nodeRadius * 2;
-      if (distance < minDistance) {
-        return otherNode;
-      }
-    }
-    return null;
-  }
-  
-  // Manejar colisión: cambiar dirección de ambos círculos
-  void _handleCollision(SecurityNode otherNode) {
-    // Generar nuevos objetivos aleatorios para ambos círculos
-    _changeDirection();
-    
-    // También cambiar la dirección del otro nodo
-    otherNode._changeDirection();
-  }
-  
-  // Método público para cambiar la dirección del nodo (usado en colisiones)
-  void _changeDirection() {
-    _generateRandomTarget();
-    _nextTargetPosition = null;
-    _nextDirectionArrow?.updateDirection(null);
-  }
-  
-  // Intentar evitar colisión moviéndose en una dirección alternativa
-  void _tryAvoidCollision(Vector2 originalNewPosition, double dt) {
-    final moveDistance = moveSpeed * dt;
-    // Intentar varias direcciones alternativas
-    final angles = [45.0, -45.0, 90.0, -90.0, 135.0, -135.0];
-    for (final angleDeg in angles) {
-      final angleRad = angleDeg * (pi / 180.0);
-      final alternativeDirection = Vector2(cos(angleRad), sin(angleRad));
-      final alternativePosition = position + alternativeDirection * moveDistance;
-      
-      // Verificar límites de la pantalla
-      final gameSize = game.size;
-      if (alternativePosition.x < nodeRadius || 
-          alternativePosition.x > gameSize.x - nodeRadius ||
-          alternativePosition.y < nodeRadius || 
-          alternativePosition.y > gameSize.y - nodeRadius) {
-        continue;
-      }
-      
-      // Si esta dirección no causa colisión, usarla
-      if (!_wouldCollideWithOtherNodes(alternativePosition)) {
-        position.setFrom(alternativePosition);
-        return;
-      }
-    }
-    // Si ninguna dirección funciona, simplemente no moverse este frame
-  }
-  
-  void _generateRandomTarget() {
-    final gameSize = game.size;
-    Vector2 newTarget;
-    int attempts = 0;
-    const maxAttempts = 50;
-    
-    // Intentar generar un objetivo que no cause colisión
-    do {
-      newTarget = Vector2(
-        _random.nextDouble() * (gameSize.x - nodeRadius * 2) + nodeRadius,
-        _random.nextDouble() * (gameSize.y - nodeRadius * 2) + nodeRadius,
-      );
-      attempts++;
-    } while (_wouldCollideWithOtherNodes(newTarget) && attempts < maxAttempts);
-    
-    _targetPosition = newTarget;
-  }
-  
-  void _generateNextTarget() {
-    final gameSize = game.size;
-    Vector2 newTarget;
-    int attempts = 0;
-    const maxAttempts = 50;
-    
-    // Intentar generar un objetivo que no cause colisión
-    do {
-      newTarget = Vector2(
-        _random.nextDouble() * (gameSize.x - nodeRadius * 2) + nodeRadius,
-        _random.nextDouble() * (gameSize.y - nodeRadius * 2) + nodeRadius,
-      );
-      attempts++;
-    } while (_wouldCollideWithOtherNodes(newTarget) && attempts < maxAttempts);
-    
-    _nextTargetPosition = newTarget;
   }
 
   void _setState(NodeState newState, {bool triggerGameOver = false}) {
@@ -377,19 +89,8 @@ class SecurityNode extends CircleComponent
 
     _state = newState;
     _updateColor();
-    
-    // Actualizar la flecha según el estado
-    if (_directionArrow != null) {
-      if (newState == NodeState.active && _targetPosition != null) {
-        final direction = _targetPosition! - position;
-        _directionArrow!.updateDirection(direction);
-      } else {
-        _directionArrow!.updateDirection(null);
-      }
-    }
 
     if (newState == NodeState.fail) {
-      _targetPosition = null;
       // Solo notificar game over si se solicita explícitamente
       if (triggerGameOver) {
         game.onGameOver();
@@ -411,65 +112,10 @@ class SecurityNode extends CircleComponent
     }
   }
 
-  void _renderArrow(Canvas canvas, DirectionArrow? arrow, Color color) {
-    if (arrow == null || arrow._direction == null || arrow._direction!.length < 0.1) return;
-    
-    // Guardar el estado del canvas
-    canvas.save();
-    
-    // Normalizar la dirección
-    final normalizedDir = arrow._direction!.normalized();
-    
-    // Calcular la posición justo fuera del borde del círculo en la dirección de movimiento
-    // position es el centro del círculo (porque anchor: Anchor.center)
-    // Añadimos un pequeño margen (5 píxeles) para que la flecha esté ligeramente fuera
-    final margin = 5.0;
-    final arrowPosition = Vector2(
-      position.x + (nodeRadius + margin) * normalizedDir.x,
-      position.y + (nodeRadius + margin) * normalizedDir.y,
-    );
-    
-    // Transformar al borde del círculo en la dirección de movimiento
-    canvas.translate(arrowPosition.x, arrowPosition.y);
-    
-    // Calcular el ángulo
-    final angle = atan2(normalizedDir.y, normalizedDir.x);
-    
-    // Rotar para que la flecha apunte en la dirección de movimiento
-    canvas.rotate(angle);
-    
-    // Trasladar ligeramente hacia atrás para que la base de la flecha toque el borde
-    // La base del triángulo está aproximadamente a arrowSize * 0.35 desde el centro del triángulo
-    canvas.translate(-DirectionArrow.arrowSize * 0.35, 0);
-    
-    // Dibujar el triángulo (flecha)
-    final paint = Paint()
-      ..color = color
-      ..style = PaintingStyle.fill;
-    
-    final path = Path();
-    // Triángulo con la base en (0,0) y la punta hacia afuera
-    path.moveTo(DirectionArrow.arrowSize, 0); // Punta (hacia afuera)
-    path.lineTo(0, -DirectionArrow.arrowSize * 0.6); // Base superior (en el borde)
-    path.lineTo(0, DirectionArrow.arrowSize * 0.6); // Base inferior (en el borde)
-    path.close();
-    
-    canvas.drawPath(path, paint);
-    
-    // Restaurar el estado del canvas
-    canvas.restore();
-  }
-
   @override
   void renderTree(Canvas canvas) {
-    // Renderizar el círculo primero usando renderTree
+    // Renderizar el círculo
     super.renderTree(canvas);
-    
-    // Renderizar la flecha roja de la siguiente dirección primero (debajo de la blanca)
-    _renderArrow(canvas, _nextDirectionArrow, Colors.red);
-    
-    // Renderizar la flecha blanca de la dirección actual (encima)
-    _renderArrow(canvas, _directionArrow, Colors.black);
   }
 
   @override
@@ -502,9 +148,6 @@ class SecurityNode extends CircleComponent
         _globalTouchPosition = globalPos;
         // Guardar el offset relativo al centro
         _touchOffsetFromCenter = globalPos - position;
-        print('DEBUG: Toque dentro del círculo, activando. global: $_globalTouchPosition, offset: $_touchOffsetFromCenter');
-        // Guardar la posición inicial cuando se activa
-        _initialPosition = position.clone();
         _setState(NodeState.active);
         return true;
       } else {
@@ -595,19 +238,9 @@ class SecurityNode extends CircleComponent
 
   void reset() {
     _setState(NodeState.idle);
-    _targetPosition = null;
-    _nextTargetPosition = null;
     _globalTouchPosition = null;
     _touchOffsetFromCenter = null;
     _isTouching = false;
-    _hasStartedMoving = false;
-    _initialPosition = null;
-    if (_directionArrow != null) {
-      _directionArrow!.updateDirection(null);
-    }
-    if (_nextDirectionArrow != null) {
-      _nextDirectionArrow!.updateDirection(null);
-    }
   }
 }
 
@@ -857,15 +490,78 @@ class RestartButton extends RectangleComponent
   }
 }
 
+class TimerComponent extends TextComponent with HasGameReference<FingerLockGame> {
+  double _timeRemaining = 5.0; // Tiempo inicial en segundos
+  bool _isRunning = false;
+  
+  TimerComponent()
+      : super(
+          text: '5.0',
+          textRenderer: TextPaint(
+            style: const TextStyle(
+              fontSize: 32,
+              fontWeight: FontWeight.bold,
+              color: Colors.black,
+            ),
+          ),
+        );
+
+  @override
+  Future<void> onLoad() async {
+    super.onLoad();
+    anchor = Anchor.bottomRight;
+    position = Vector2(game.size.x - 20, game.size.y - 20);
+  }
+
+  @override
+  void update(double dt) {
+    super.update(dt);
+    if (_isRunning && _timeRemaining > 0) {
+      _timeRemaining -= dt;
+      if (_timeRemaining <= 0) {
+        _timeRemaining = 0;
+        text = _timeRemaining.toStringAsFixed(1);
+        game.onTimerComplete();
+      } else {
+        text = _timeRemaining.toStringAsFixed(1);
+      }
+    }
+  }
+
+  void start(double duration) {
+    _timeRemaining = duration;
+    _isRunning = true;
+    text = _timeRemaining.toStringAsFixed(1);
+  }
+
+  void stop() {
+    _isRunning = false;
+  }
+
+  void reset(double duration) {
+    _timeRemaining = duration;
+    _isRunning = false;
+    text = _timeRemaining.toStringAsFixed(1);
+  }
+
+  @override
+  void onGameResize(Vector2 size) {
+    super.onGameResize(size);
+    position = Vector2(size.x - 20, size.y - 20);
+  }
+}
+
 class FingerLockGame extends FlameGame with HasGameReference {
   final List<SecurityNode> _securityNodes = [];
   GameOverText? _gameOverText;
   RestartButton? _restartButton;
   TouchDebugLine? _touchDebugLine;
+  TimerComponent? _timerComponent;
   Vector2? _currentTouchPosition;
   
-  // Número de círculos - fácilmente configurable
-  static const int numberOfCircles = 2;
+  static const int initialCircles = 2; // Empezar con 2 círculos
+  static const int maxCircles = 5; // Máximo de 5 círculos
+  static const double timerDuration = 5.0; // Duración del temporizador en segundos
   
   // Colores del Twister (se reutilizan si hay más círculos que colores)
   static const List<Color> _twisterColors = [
@@ -873,7 +569,10 @@ class FingerLockGame extends FlameGame with HasGameReference {
     Colors.yellow,
     Colors.blue,
     Colors.green,
+    Colors.purple,
   ];
+
+  final Random _random = Random();
 
   @override
   Color backgroundColor() => Colors.white;
@@ -882,15 +581,6 @@ class FingerLockGame extends FlameGame with HasGameReference {
   
   void updateTouchPosition(Vector2? position) {
     _currentTouchPosition = position;
-    // Ya no necesitamos notificar a los nodos desde aquí
-    // Cada nodo rastrea su propio toque a través de sus eventos
-  }
-  
-  // Verificar si todos los nodos están siendo presionados
-  bool canNodesMove() {
-    if (_securityNodes.isEmpty) return false;
-    // Todos los nodos deben estar en estado active
-    return _securityNodes.every((node) => node.state == NodeState.active);
   }
   
   // Obtener todos los nodos de seguridad (para verificación de colisiones)
@@ -898,53 +588,80 @@ class FingerLockGame extends FlameGame with HasGameReference {
     return _securityNodes;
   }
   
-  // Generar posiciones para los círculos distribuidas en la pantalla
-  List<Vector2> _generateCirclePositions(int count, Vector2 gameSize) {
-    final positions = <Vector2>[];
+  // Generar una posición aleatoria que no colisione con otros círculos existentes
+  Vector2 _generateRandomPosition(Vector2 gameSize, List<Vector2> existingPositions) {
+    Vector2 newPosition;
+    int attempts = 0;
+    const maxAttempts = 100;
+    const minDistance = SecurityNode.nodeRadius * 2 + 20; // Distancia mínima entre centros
     
-    if (count == 1) {
-      // Un solo círculo en el centro
-      positions.add(gameSize / 2);
-    } else if (count == 2) {
-      // Dos círculos: izquierda y derecha
-      positions.add(Vector2(gameSize.x * 0.3, gameSize.y / 2));
-      positions.add(Vector2(gameSize.x * 0.7, gameSize.y / 2));
-    } else if (count == 3) {
-      // Tres círculos: triángulo
-      positions.add(Vector2(gameSize.x / 2, gameSize.y * 0.25));
-      positions.add(Vector2(gameSize.x * 0.25, gameSize.y * 0.75));
-      positions.add(Vector2(gameSize.x * 0.75, gameSize.y * 0.75));
-    } else if (count == 4) {
-      // Cuatro círculos: esquinas
-      positions.add(Vector2(gameSize.x * 0.3, gameSize.y * 0.3));
-      positions.add(Vector2(gameSize.x * 0.7, gameSize.y * 0.3));
-      positions.add(Vector2(gameSize.x * 0.3, gameSize.y * 0.7));
-      positions.add(Vector2(gameSize.x * 0.7, gameSize.y * 0.7));
-    } else {
-      // Para más de 4 círculos, distribuirlos en una cuadrícula
-      final cols = (count / 2).ceil();
-      final rows = (count / cols).ceil();
-      final marginX = gameSize.x * 0.15;
-      final marginY = gameSize.y * 0.15;
-      final spacingX = (gameSize.x - 2 * marginX) / (cols - 1);
-      final spacingY = (gameSize.y - 2 * marginY) / (rows - 1);
+    do {
+      newPosition = Vector2(
+        SecurityNode.nodeRadius + _random.nextDouble() * (gameSize.x - SecurityNode.nodeRadius * 2),
+        SecurityNode.nodeRadius + _random.nextDouble() * (gameSize.y - SecurityNode.nodeRadius * 2),
+      );
+      attempts++;
       
-      for (int i = 0; i < count; i++) {
-        final col = i % cols;
-        final row = i ~/ cols;
-        positions.add(Vector2(
-          marginX + col * spacingX,
-          marginY + row * spacingY,
-        ));
+      // Verificar que no colisione con ningún círculo existente
+      bool hasCollision = false;
+      for (final existingPos in existingPositions) {
+        final distance = (newPosition - existingPos).length;
+        if (distance < minDistance) {
+          hasCollision = true;
+          break;
+        }
       }
-    }
+      
+      if (!hasCollision) {
+        return newPosition;
+      }
+    } while (attempts < maxAttempts);
     
-    return positions;
+    // Si no se puede encontrar una posición válida después de muchos intentos,
+    // devolver una posición por defecto
+    return Vector2(gameSize.x / 2, gameSize.y / 2);
   }
   
   // Obtener color para un círculo (reutiliza colores si hay más círculos que colores)
   Color _getColorForCircle(int index) {
     return _twisterColors[index % _twisterColors.length];
+  }
+  
+  // Spawnear un nuevo círculo en una posición aleatoria
+  void _spawnNewCircle() {
+    if (_securityNodes.length >= maxCircles) return;
+    
+    // Verificar que todos los círculos existentes estén activos (presionados)
+    // Si alguno no está activo, game over
+    for (final node in _securityNodes) {
+      if (node.state != NodeState.active) {
+        onGameOver();
+        return;
+      }
+    }
+    
+    final gameSize = size;
+    final existingPositions = _securityNodes.map((node) => node.position).toList();
+    final newPosition = _generateRandomPosition(gameSize, existingPositions);
+    
+    final node = SecurityNode(
+      position: newPosition,
+      color: _getColorForCircle(_securityNodes.length),
+    );
+    _securityNodes.add(node);
+    add(node);
+    
+    // Si no hemos alcanzado el máximo, reiniciar el temporizador
+    if (_securityNodes.length < maxCircles) {
+      _timerComponent?.start(timerDuration);
+    } else {
+      _timerComponent?.stop();
+    }
+  }
+  
+  // Método llamado cuando el temporizador llega a 0
+  void onTimerComplete() {
+    _spawnNewCircle();
   }
 
   @override
@@ -952,17 +669,18 @@ class FingerLockGame extends FlameGame with HasGameReference {
     await super.onLoad();
     
     // Agregar componente para rastrear todos los toques globalmente PRIMERO
-    // Esto asegura que esté en el fondo y no intercepte eventos de otros componentes
     add(GlobalTouchTracker());
     
-    // Crear múltiples nodos de seguridad con colores del Twister
-    // Distribuirlos en la pantalla según el número configurado
+    // Crear los círculos iniciales (2) en posiciones aleatorias
     final gameSize = size;
-    final positions = _generateCirclePositions(numberOfCircles, gameSize);
+    final existingPositions = <Vector2>[];
     
-    for (int i = 0; i < numberOfCircles; i++) {
+    for (int i = 0; i < initialCircles; i++) {
+      final position = _generateRandomPosition(gameSize, existingPositions);
+      existingPositions.add(position);
+      
       final node = SecurityNode(
-        position: positions[i],
+        position: position,
         color: _getColorForCircle(i),
       );
       _securityNodes.add(node);
@@ -973,9 +691,14 @@ class FingerLockGame extends FlameGame with HasGameReference {
     _gameOverText = GameOverText();
     add(_gameOverText!);
     
-    // Crear el botón de reinicio en la esquina superior izquierda
+    // Crear el botón de reinicio
     _restartButton = RestartButton();
     add(_restartButton!);
+    
+    // Crear el temporizador
+    _timerComponent = TimerComponent();
+    add(_timerComponent!);
+    _timerComponent!.start(timerDuration);
     
     // Crear la línea de debug para seguir el toque (solo en modo debug)
     _touchDebugLine = TouchDebugLine();
@@ -994,33 +717,50 @@ class FingerLockGame extends FlameGame with HasGameReference {
   @override
   void onGameResize(Vector2 size) {
     super.onGameResize(size);
-    // Re-posicionar los nodos si están inicializados
-    if (_securityNodes.isNotEmpty) {
-      final positions = _generateCirclePositions(_securityNodes.length, size);
-      for (int i = 0; i < _securityNodes.length && i < positions.length; i++) {
-        _securityNodes[i].position = positions[i];
-      }
-    }
     // Re-centrar el texto de Game Over
     if (_gameOverText != null) {
       _gameOverText!.position = size / 2;
     }
-    // Re-posicionar el botón de reinicio en la esquina inferior
+    // Re-posicionar el botón de reinicio
     if (_restartButton != null) {
       _restartButton!.position = Vector2(20, size.y - 20);
     }
+    // El temporizador se reposiciona automáticamente en onGameResize
   }
 
   void onGameOver() {
     _gameOverText?.show();
+    _timerComponent?.stop();
   }
 
   void resetGame() {
+    // Remover todos los nodos actuales
     for (final node in _securityNodes) {
-      node.reset();
+      remove(node);
     }
+    _securityNodes.clear();
+    
+    // Crear de nuevo los círculos iniciales
+    final gameSize = size;
+    final existingPositions = <Vector2>[];
+    
+    for (int i = 0; i < initialCircles; i++) {
+      final position = _generateRandomPosition(gameSize, existingPositions);
+      existingPositions.add(position);
+      
+      final node = SecurityNode(
+        position: position,
+        color: _getColorForCircle(i),
+      );
+      _securityNodes.add(node);
+      add(node);
+    }
+    
     _gameOverText?.hide();
     _touchDebugLine?.clear();
+    _timerComponent?.reset(timerDuration);
+    _timerComponent?.start(timerDuration);
   }
 }
+
 
